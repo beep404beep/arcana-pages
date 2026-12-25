@@ -4,7 +4,7 @@
   const { cards, spreads: defaultSpreads, astrology: topics } = window.ARCANA_CONTENT;
   const byCard = new Map(cards.map(card => [card.id, card]));
   const byTopic = new Map(topics.map(topic => [topic.id, topic]));
-  const collections = ["study", "readings", "readingCards", "spreads", "meanings", "astrology", "charts", "tags", "plans", "resources"];
+  const collections = ["study", "studyNotes", "readings", "readingCards", "spreads", "meanings", "astrology", "charts", "tags", "plans", "resources"];
   const pages = [
     ["home", "首页", "MY UNIVERSE", "orbit"],
     ["tarot", "塔罗学院", "TAROT STUDY", "cards"],
@@ -88,6 +88,22 @@
 
   function normalize(data) {
     if (!data || typeof data !== "object") throw new Error("备份格式不正确。");
+    if (data.studyNotes === undefined && Array.isArray(data.study)) {
+      const studyNotes = [];
+      const study = data.study.map(source => {
+        const row = { ...source };
+        for (const [label, key] of studyFields) {
+          if (String(row[key] ?? '').trim()) studyNotes.push({
+            id: 'legacy-' + row.id + '-' + key, cardId: row.cardId, title: label,
+            body: String(row[key]), labels: [label], legacy: true,
+            createdAt: row.createdAt || row.updatedAt || '', updatedAt: row.updatedAt || ''
+          });
+          delete row[key];
+        }
+        return row;
+      });
+      data = { ...data, study, studyNotes };
+    }
     const normalized = blankState();
     for (const key of collections) {
       if (!Array.isArray(data[key])) throw new Error(`备份缺少数据表 ${key}。`);
@@ -105,6 +121,7 @@
       const references = normalized[key].map(row => row.cardId);
       if (references.some(id => !byCard.has(id)) || new Set(references).size !== references.length) throw new Error("同一张牌只能保留一条学习记录和一条个人牌义。");
     }
+    if (normalized.studyNotes.some(n => !byCard.has(n.cardId) || typeof n.body !== 'string' || typeof n.title !== 'string' || !Array.isArray(n.labels) || n.labels.some(label => typeof label !== 'string'))) throw new Error('学习笔记格式不正确。');
     const topicReferences = normalized.astrology.map(row => row.topicId).filter(Boolean);
     if (topicReferences.some(id => !byTopic.has(id)) || new Set(topicReferences).size !== topicReferences.length) throw new Error("占星主题引用无效或重复。");
     if (normalized.spreads.some(row => !Array.isArray(row.positions) || !row.positions.length)) throw new Error("牌阵至少需要一个牌位。");
@@ -360,22 +377,26 @@
   }
 
   function tarotPage(section, id) {
+    if (section === 'notes') return notebook();
+    if (section === 'note') return notebook(id);
     if (section === "card") {
       const card = byCard.get(id);
       if (!card) return empty("找不到这张牌。", link("返回塔罗学院", ["tarot"], "button secondary"));
       const study = getStudy(id);
+      const notes = state.studyNotes.filter(n => n.cardId === id);
       const domains = Object.entries(card.domains || {});
       const relatedTopics = topics.filter(topic => ["十大行星", "十二星座"].includes(topic.group) && String(card.astrology || "").includes(topic.title));
       return `${link("返回牌库", ["tarot"], "text-link breadcrumb")}
-        ${heading(card.name, card.english, `${card.category} · ${card.suit || card.number} · ${studyStatus(id)}`, button("编辑学习笔记", "study", id, "button primary", "pen") + link("查看个人牌义", ["meanings", "card", id], "button secondary"))}
+        ${heading(card.name, card.english, `${card.category} · ${card.suit || card.number} · ${studyStatus(id)}`, button("新建笔记", "new-note", id, "button primary", "pen") + link("全部学习笔记", ["tarot","notes"], "button secondary") + link("查看个人牌义", ["meanings", "card", id], "button secondary"))}
         <div class="detail-layout"><aside class="card-display">${cardArt(card)}<small>Rider–Waite–Smith<br>Pamela Colman Smith · 1909</small></aside>
         <div class="detail-stack">
+          <section class="detail-section"><h2>学习笔记 · ${notes.length} 篇</h2><div class="row-actions">${button('学习状态与知识标签','study',id)}${tags(study)}</div>${noteList(notes)}</section>
           ${detail("基础信息", [["中文名", card.name], ["英文名", card.english], ["牌号", card.number], ["类别与花色", [card.category, card.suit].filter(Boolean).join(" · ")], ["数字或牌型", card.rank], ["元素", card.element], ["占星对应", card.astrology]])}
           ${relatedTopics.length ? `<section class="detail-section"><h2>关联占星知识</h2><div class="row-actions">${relatedTopics.map(topic => link(topic.title, ["astro", "topic", topic.id], "chip")).join(" ")}</div></section>` : ""}
           ${detail("视觉象征", typeof card.symbolism === "object" ? Object.entries(card.symbolism) : [["图像与含义", card.symbolism]])}
           ${detail("标准牌义", [["核心主题", card.theme], ["正位关键词", card.uprightKeywords], ["逆位关键词", card.reversedKeywords], ["正位", card.upright], ["逆位", card.reversed], ...domains])}
           ${detail("牌义推导", [["象征、牌型与正逆位", card.inference]])}
-          ${detail("个人学习记录", [["学习状态", studyStatus(id)], ["我的第一印象", study?.firstImpression], ["我的个人理解", study?.understanding], ["新发现的牌义", study?.discoveries], ["容易混淆的地方", study?.confusions], ["尚未解决的问题", study?.questions], ["学习总结", study?.summary], ["标签", tagNames(study).join("、")]])}
+
           ${cardCases(id)}
         </div></div>`;
     }
@@ -383,7 +404,7 @@
     const list = cards.filter(card => (!f.category || f.category === card.category) && (!f.suit || f.suit === card.suit) &&
       (!f.rank || f.rank === card.rank) && (!f.status || f.status === studyStatus(card.id)) &&
       match(f.q, card.name, card.english, card.theme, f.orientation !== "逆位" ? listText(card.uprightKeywords) : "", f.orientation !== "正位" ? listText(card.reversedKeywords) : "", tagNames(getStudy(card.id))));
-    return `${heading("塔罗学院", "TAROT STUDY", "按花色和牌型研习 78 张牌，整理标准牌义、象征和学习笔记。")}
+    return `${heading("塔罗学院", "TAROT STUDY", "按花色和牌型研习 78 张牌，整理标准牌义、象征和学习笔记。", link("全部学习笔记", ["tarot","notes"], "button primary", "journal"))}
       <div class="filter-bar">${filter("q", "牌名或关键词")}${filter("category", "类别", ["大阿尔卡那", "小阿尔卡那"])}${filter("suit", "花色", suits)}${filter("rank", "数字或牌型", [...new Set(cards.map(card => card.rank).filter(Boolean))])}${filter("orientation", "关键词方向", orientations)}${filter("status", "学习状态", studyStatuses)}</div>
       <div class="result-meta" aria-live="polite">共 ${list.length} 张牌</div>
       <div class="card-grid">${list.map(card => `<a class="tarot-card" href="${hash("tarot", "card", card.id)}"${onGoogle ? ' data-route="true"' : ""}>
@@ -520,6 +541,7 @@
     });
     const all = [
       ...cards.map(card => record(getStudy(card.id), card.name, "塔罗牌", ["tarot", "card", card.id], card.english, [card.theme, card.uprightKeywords, card.reversedKeywords])),
+      ...state.studyNotes.map(n => record(n, noteTitle(n), '学习笔记', ['tarot','note',n.id], named(n.cardId), n.labels)),
       ...state.meanings.map(row => record(row, named(row.cardId), "个人牌义", ["meanings", "card", row.cardId], row.keywords)),
       ...state.readings.map(row => record(row, row.title, "占卜记录", ["journal", "record", row.id], row.date, slotIndex.get(row.id))),
       ...spreads().map(row => record(row, row.title, "牌阵", ["journal", "spreads"], `${row.positions.length} 个牌位`, row.positions.flatMap(position => [position.name, position.meaning]))),
@@ -606,7 +628,68 @@
   const interpretationFields = [["基础牌义", "baseMeaning"], ["结合牌位的具体解释", "interpretation"], ["与问题背景的联系", "context"], ["个人直觉", "intuition"], ["关键词", "keywords"]];
   const reviewFields = [["次日复盘", "nextDay"], ["实际发生的事情", "outcome"], ["与原先解读一致的地方", "matched"], ["与原先解读不一致的地方", "unmatched"], ["需要修正的牌义", "correction"], ["最终总结", "summary"]];
   const overallFields = [["所有牌之间的联系", "connections"], ["整体逻辑和故事线", "story"], ["最终判断", "conclusion"], ["行动建议", "action"], ["需要注意的事项", "cautions"]];
-  const studyFields = [["我的第一印象", "firstImpression"], ["我的个人理解", "understanding"], ["新发现的牌义", "discoveries"], ["容易混淆的地方", "confusions"], ["尚未解决的问题", "questions"], ["学习总结", "summary"]];
+  const studyFields = [["我的第一印象", "firstImpression"], ["我的个人理解", "understanding"], ["偏僻牌义", "discoveries"], ["容易混淆的地方", "confusions"], ["尚未解决的问题", "questions"], ["学习总结", "summary"]];
+  const studyLabels = ['牌意学习', ...studyFields.map(([label]) => label)];
+  const noteLabels = () => [...new Set([...studyLabels, ...state.studyNotes.flatMap(n => n.labels)])];
+  const noteTitle = n => n.title || n.body.split('\n')[0].slice(0, 36) || named(n.cardId);
+  const noteDate = stamp => Number.isFinite(Date.parse(stamp)) ? new Date(stamp).toLocaleString('zh-CN', {hour12:false}) : '时间未记录';
+
+  function noteList(notes, full = false) {
+    return sorted(notes, 'createdAt').map(n => `<article class="study-entry">
+      <small>${link(named(n.cardId), ['tarot','card',n.cardId], 'link')} · ${n.legacy ? '旧档案时间' : '创建于'} ${e(noteDate(n.createdAt))}${n.updatedAt && n.updatedAt !== n.createdAt ? ` · 更新于 ${e(noteDate(n.updatedAt))}` : ''}</small>
+      <h3>${link(noteTitle(n), ['tarot','note',n.id], 'link')}</h3>
+      <div class="chip-row">${chips(n.labels)}</div>
+      <p>${e(full || n.body.length <= 180 ? n.body : n.body.slice(0,180)+'…')}</p>
+      <div class="row-actions">${full ? button('下载 TXT','download-note',n.id) : link('阅读全文',['tarot','note',n.id],'button secondary')}${button('编辑','edit-note',n.id)}${full ? button('删除','delete-note',n.id) : ''}</div>
+    </article>`).join('') || empty('这里还没有笔记。');
+  }
+
+  function notebook(id) {
+    const back = link('全部学习笔记',['tarot','notes'],'button secondary');
+    if (id) {
+      const note = state.studyNotes.find(n => n.id === id);
+      if (!note) return empty('找不到这篇笔记。',back);
+      return heading('学习笔记','STUDY NOTE','',back + button('新建笔记','new-note',note.cardId,'button primary','pen')) + panel(named(note.cardId),noteList([note],true));
+    }
+    const f = activeFilters;
+    const notes = state.studyNotes.filter(n => (!f.card || f.card === n.cardId) && (!f.label || n.labels.includes(f.label)) && match(f.q,named(n.cardId),n.title,n.body,n.labels));
+    return heading('全部学习笔记','STUDY JOURNAL','按创建时间从新到旧排列。',link('返回塔罗学院',['tarot'],'button secondary') + button('新建笔记','new-note',f.card,'button primary','pen')) +
+      `<div class="filter-bar">${filter('q','搜索标题、正文或标签')}${filter('card','塔罗牌',cardOptions())}${filter('label','笔记标签',noteLabels())}</div>` + panel(`共 ${notes.length} 篇`,noteList(notes));
+  }
+
+  function editNote(note,cardId) {
+    const labels = noteLabels().map(label => `<label class="chip"><input type="checkbox" name="labels" value="${e(label)}" ${note?.labels.includes(label) ? 'checked' : ''}>${e(label)}</label>`).join('');
+    showForm(note ? '编辑学习笔记' : '新建学习笔记','save-note',note?.id || '',`<div class="form-grid">
+      ${cardId ? `<input type="hidden" name="cardId" value="${e(cardId)}"><strong class="wide">${e(named(cardId))}</strong>` : field('塔罗牌','cardId','',{values:cardOptions(),required:true,placeholder:'选择一张牌',wide:true})}
+      ${field('标题（选填）','title',note?.title,{wide:true,placeholder:'留空时使用正文首行'})}
+      <label class="field wide"><span>笔记正文 *</span><textarea name="body" rows="8" required placeholder="写下这一次的观察与思考…">${e(note?.body)}</textarea></label>
+      <fieldset class="tag-picker wide"><legend>笔记标签 · 可多选，也可以不选</legend><div>${labels}</div></fieldset>
+      ${field('添加自定义标签','custom','',{wide:true,placeholder:'多个用逗号分隔，保存后可再次选用'})}
+    </div>`,'保存笔记');
+  }
+
+  async function saveNote(form,key,values,now) {
+    const old = state.studyNotes.find(n => n.id === key);
+    const {cardId,title,body,custom} = values;
+    if (!body || !byCard.has(cardId)) throw new Error('请选择塔罗牌并填写笔记正文。');
+    const labels = [...new Set([...new FormData(form).getAll('labels'), ...custom.split(/[,，、\n]/).map(s => s.trim()).filter(Boolean)])];
+    const note = {...old,id:old?.id || uuid('note'),cardId,title,body,labels,createdAt:old ? old.createdAt : now,updatedAt:now};
+    const study = {id:uuid('study'),createdAt:now,status:'学习中',cardId,...getStudy(cardId),updatedAt:now};
+    await commit({...state,study:replace(state.study,study),studyNotes:replace(state.studyNotes,note)});
+    closeDialog();
+    if (route[1] === 'notes' && !old) activeFilters = {};
+    render();
+    toast('笔记已保存。');
+  }
+
+  function downloadNote(note) {
+    const text = [noteTitle(note),named(note.cardId),noteDate(note.createdAt),note.labels.join('、'),'',note.body].join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF',text],{type:'text/plain;charset=utf-8'}));
+    a.download = `${named(note.cardId)}-${noteTitle(note).slice(0,40).replace(/[\\/:*?"<>|]/g,'_')}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href),30000);
+  }
   const meaningFields = [["我的个人理解", "understanding"], ["个人关键词", "keywords"], ["感情", "love"], ["事业", "career"], ["学业", "study"], ["财富", "money"], ["人际关系", "relationships"]];
   const astroFields = [["基础定义", "definition"], ["核心关键词", "keywords"], ["象征意义", "symbolism"], ["详细解释", "explanation"], ["相关知识", "related"], ["实际案例", "examples"], ["我的理解", "understanding"], ["常见误区", "mistakes"], ["参考资料", "sources"]];
   const chartFields = [["行星落座与位置", "planetSigns"], ["行星落宫", "planetHouses"], ["主要相位", "aspects"], ["宫位分布", "houses"], ["星盘整体结构", "structure"], ["整体分析与综合解读", "analysis"], ["关联占星知识", "related"], ["个人理解", "understanding"], ["学习心得", "reflection"]];
@@ -656,7 +739,7 @@
     }
     if (action === "study") {
       const row = getStudy(key) || {};
-      showForm("编辑学习笔记", action, key, formSection(named(key), field("学习状态", "status", row.status || "学习中", { values: studyStatuses, required: true }) + fields(row, studyFields) + tagFields(row)));
+      showForm("学习状态与知识标签", action, key, formSection(named(key), field("学习状态", "status", row.status || "学习中", { values: studyStatuses, required: true }) + tagFields(row)));
     }
     if (action === "meaning") {
       const row = getMeaning(key) || {};
@@ -764,6 +847,7 @@
     const values = formValues(form);
     const now = timestamp();
     const next = { ...state };
+    if (action === 'save-note') return saveNote(form,key,values,now);
     const tableName = { reading: "readings", review: "readings", study: "study", meaning: "meanings", spread: "spreads", "astro-note": "astrology", "astro-topic": "astrology", chart: "charts", tag: "tags", plan: "plans", resource: "resources" }[action];
     let existing = state[tableName].find(row => row.id === key);
     if (action === "study") {
@@ -934,6 +1018,17 @@
     if (!target || !state) return;
     const { action, key } = target.dataset;
     try {
+      if (action === 'new-note') return editNote(null,key);
+      if (['edit-note','download-note','delete-note'].includes(action)) {
+        const note = state.studyNotes.find(n => n.id === key);
+        if (!note || busy) return;
+        if (action === 'edit-note') return editNote(note,note.cardId);
+        if (action === 'download-note') return downloadNote(note);
+        if (!confirm('确定删除这篇笔记吗？此操作不可撤销。')) return;
+        await commit({...state,studyNotes:state.studyNotes.filter(n => n.id !== key)});
+        go('tarot','card',note.cardId);
+        return;
+      }
       if (action === "close") {
         if (!busy) closeDialog();
       } else if (action === "search") searchDialog();
